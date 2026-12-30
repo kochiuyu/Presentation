@@ -1,7 +1,8 @@
 import { SessionState, GroupItem } from '../types';
 
-const STORAGE_KEY = 'presentation_facilitator_session_v1';
-const LEGACY_STORAGE_KEY = 'dote5110_presenter_session_v5';
+export const standalone = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-standalone');
+export const CLOCK_KEY = standalone ? 'presentation_facilitator_standalone_clocks_v2' : 'presentation_facilitator_clocks_v1';
+const STORAGE_KEY = standalone ? 'presentation_facilitator_standalone_session_v2' : 'presentation_facilitator_session_v1';
 const LEGACY_ROSTER_HASH = 3562784588;
 
 function rosterHash(value: string): number {
@@ -10,144 +11,6 @@ function rosterHash(value: string): number {
     hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
   }
   return hash >>> 0;
-}
-
-/**
- * Robust CSV/TSV parser supporting quotes and commas/tabs
- */
-function parseCsvRow(row: string, delimiter: string = ','): string[] {
-  const result: string[] = [];
-  let current = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < row.length; i++) {
-    const char = row[i];
-    if (char === '"') {
-      if (inQuotes && row[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === delimiter && !inQuotes) {
-      result.push(current.trim());
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  result.push(current.trim());
-  return result;
-}
-
-/**
- * Parses Google Sheets CSV / TSV or newline-separated group names
- */
-function splitCsvRecords(input: string): string[] {
-  const records: string[] = [];
-  let current = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < input.length; i++) {
-    const char = input[i];
-    if (char === '"') {
-      if (inQuotes && input[i + 1] === '"') {
-        current += '""';
-        i++;
-        continue;
-      }
-      inQuotes = !inQuotes;
-    }
-    if ((char.charCodeAt(0) === 10 || char.charCodeAt(0) === 13) && !inQuotes) {
-      if (char.charCodeAt(0) === 13 && input.charCodeAt(i + 1) === 10) i++;
-      if (current.trim()) records.push(current.trim());
-      current = '';
-      continue;
-    }
-    current += char;
-  }
-  if (current.trim()) records.push(current.trim());
-  return records;
-}
-
-export function parseRosterInput(input: string): GroupItem[] {
-  if (!input || !input.trim()) return [];
-
-  const rawLines = splitCsvRecords(input);
-  if (rawLines.length === 0) return [];
-
-  const firstLine = rawLines[0].toLowerCase();
-  const isTab = rawLines[0].includes('\t');
-  const delimiter = isTab ? '\t' : ',';
-
-  const isSheetTable =
-    firstLine.includes('group') && (firstLine.includes('leader') || firstLine.includes('member'));
-
-  if (isSheetTable) {
-    const headerCols = parseCsvRow(rawLines[0], delimiter).map((h) => h.toLowerCase());
-    const groupNameIdx = headerCols.findIndex((h) => h.includes('group'));
-    const leaderIdx = headerCols.findIndex((h) => h.includes('leader'));
-    const memberIndices = headerCols.flatMap((h, idx) => h.includes('member') ? [idx] : []);
-    const participantIndices = [...(leaderIdx >= 0 ? [leaderIdx] : []), ...memberIndices];
-
-    const groups: GroupItem[] = [];
-
-    for (let i = 1; i < rawLines.length; i++) {
-      const line = rawLines[i];
-      if (!line) continue;
-      const cols = parseCsvRow(line, delimiter);
-      const name = cols[groupNameIdx >= 0 ? groupNameIdx : 0];
-      if (!name) continue;
-
-      const leader = leaderIdx >= 0 ? cols[leaderIdx] : undefined;
-      const rawMembers: string[] = [];
-
-      participantIndices.forEach((idx) => {
-        const col = cols[idx];
-        if (col && col.length > 0) rawMembers.push(col);
-      });
-
-      // Deduplicate member names while preserving order
-      const uniqueMembers: string[] = [];
-      const seen = new Set<string>();
-      for (const m of rawMembers) {
-        const norm = m.trim().toLowerCase();
-        if (norm && !seen.has(norm)) {
-          seen.add(norm);
-          uniqueMembers.push(m.trim());
-        }
-      }
-
-      groups.push({
-        id: `group-${i}-${Date.now()}`,
-        name: name.trim(),
-        leader: leader ? leader.trim() : undefined,
-        members: uniqueMembers,
-      });
-    }
-
-    return groups;
-  }
-
-  // Fallback: standard line-by-line
-  const cleanNames: string[] = [];
-  const seen = new Set<string>();
-
-  for (const line of rawLines) {
-    const parts = line.includes('\t') ? line.split('\t') : [line];
-    for (const part of parts) {
-      const trimmed = part.trim();
-      if (trimmed && !seen.has(trimmed.toLowerCase())) {
-        seen.add(trimmed.toLowerCase());
-        cleanNames.push(trimmed);
-      }
-    }
-  }
-
-  return cleanNames.map((name, idx) => ({
-    id: `g-${idx + 1}-${Date.now()}`,
-    name,
-  }));
 }
 
 export const INITIAL_STATE: SessionState = {
@@ -175,41 +38,105 @@ export const INITIAL_STATE: SessionState = {
   oneMinuteWarning: true,
 };
 
+interface OldDownload {
+  courseTitle?: string;
+  rawGroupInput?: string;
+  pendingGroups?: GroupItem[];
+  presentedGroups?: GroupItem[];
+  currentGroup?: GroupItem | null;
+  currentRespondent?: string | null;
+  answeredMembers?: string[];
+  presRate?: number;
+  presFixed?: number;
+  qaFixed?: number;
+  qaRate?: number;
+  isPresProp?: boolean;
+  isQaProp?: boolean;
+  peerUrl?: string;
+  soundEnabled?: boolean;
+}
+
+// The earlier HTML file stored groups without IDs and a different set of timing fields.
+// Preserve its data under the old keys, so opening an older copy still works.
+export function upgradeDownload(old: OldDownload): SessionState {
+  let next = 0;
+  const identify = (g: GroupItem) => ({ ...g, id: 'offline-' + ++next });
+  const pendingGroups = (old.pendingGroups ?? []).map(identify);
+  const presentedGroups = (old.presentedGroups ?? []).map(identify).reverse();
+  let currentGroup = null;
+  if (old.currentGroup) {
+    currentGroup = presentedGroups.find(g => g.name === old.currentGroup?.name);
+    if (!currentGroup) {
+      currentGroup = identify(old.currentGroup);
+      presentedGroups.unshift(currentGroup);
+    }
+  }
+  return {
+    ...INITIAL_STATE,
+    courseTitle: old.courseTitle ?? INITIAL_STATE.courseTitle,
+    rawGroupInput: old.rawGroupInput ?? '',
+    pendingGroups, presentedGroups, currentGroup,
+    currentRespondent: old.currentRespondent ?? null,
+    answeredMembers: old.answeredMembers ?? [],
+    presTimingMode: old.isPresProp === false ? 'fixed' : 'per_member',
+    presMinutesPerMember: old.presRate || INITIAL_STATE.presMinutesPerMember,
+    presentationMinutes: old.presFixed || INITIAL_STATE.presentationMinutes,
+    qaTimingMode: old.isQaProp ? 'per_member' : 'fixed',
+    qaMinutes: old.qaFixed || INITIAL_STATE.qaMinutes,
+    qaMinutesPerMember: old.qaRate || INITIAL_STATE.qaMinutesPerMember,
+    peerEvalFormUrl: old.peerUrl ?? '',
+    soundEnabled: old.soundEnabled ?? INITIAL_STATE.soundEnabled,
+  };
+}
+
 export function loadSessionState(): SessionState {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    const raw = saved ?? localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (saved) return { ...INITIAL_STATE, ...JSON.parse(saved) };
+    const previous = standalone && localStorage.getItem('presentation_facilitator_data_v1');
+    if (previous) return upgradeDownload(JSON.parse(previous));
+    const raw = localStorage.getItem(standalone ? 'dote5110_presenter_data_v6' : 'dote5110_presenter_session_v5');
     if (!raw) return INITIAL_STATE;
-    const parsed = JSON.parse(raw);
-    if (!saved) {
-      if (parsed.courseTitle === 'DOTE5110 Statistical Analysis') parsed.courseTitle = INITIAL_STATE.courseTitle;
-      if (parsed.peerEvalFormUrl === 'https://forms.gle/bKtEYEEkvUy3F4mt6' || parsed.peerEvalFormUrl?.includes('peer-eval-demo')) {
-        parsed.peerEvalFormUrl = '';
-      }
-      if (rosterHash(parsed.rawGroupInput || '') === LEGACY_ROSTER_HASH) {
-        parsed.rawGroupInput = '';
-        parsed.pendingGroups = [];
-        parsed.presentedGroups = [];
-        parsed.currentGroup = null;
-        parsed.currentRespondent = null;
-        parsed.answeredMembers = [];
-      }
+    const session = standalone ? upgradeDownload(JSON.parse(raw)) : { ...INITIAL_STATE, ...JSON.parse(raw) };
+    if (session.courseTitle === 'DOTE5110 Statistical Analysis') session.courseTitle = INITIAL_STATE.courseTitle;
+    if (session.peerEvalFormUrl === 'https://forms.gle/bKtEYEEkvUy3F4mt6' || session.peerEvalFormUrl?.includes('peer-eval-demo')) {
+      session.peerEvalFormUrl = '';
     }
-
-    return {
-      ...INITIAL_STATE,
-      ...parsed,
-    };
-  } catch (e) {
-    console.error('Failed to load session from localStorage', e);
+    if (rosterHash(session.rawGroupInput || '') === LEGACY_ROSTER_HASH) {
+      Object.assign(session, {
+        rawGroupInput: '', pendingGroups: [], presentedGroups: [],
+        currentGroup: null, currentRespondent: null, answeredMembers: [],
+      });
+    }
+    return session;
+  } catch {
     return INITIAL_STATE;
   }
 }
 
-export function saveSessionState(state: SessionState): void {
+export function saveSessionState(state: SessionState): boolean {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch (e) {
-    console.error('Failed to save session to localStorage', e);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadClocks(groupId: string | null) {
+  try {
+    const upgrading = standalone && !localStorage.getItem(STORAGE_KEY);
+    const key = upgrading ? 'presentation_facilitator_standalone_clocks_v1' : CLOCK_KEY;
+    const value = JSON.parse(localStorage.getItem(key) || 'null');
+    if (value?.groupId !== (upgrading ? null : groupId)) return null;
+    if (!Number.isFinite(value.presSeconds) || !Number.isFinite(value.qaSeconds)) return null;
+    return {
+      presSeconds: value.presSeconds as number,
+      qaSeconds: value.qaSeconds as number,
+      presDeadline: Number.isFinite(value.presDeadline) ? value.presDeadline as number : null,
+      qaDeadline: Number.isFinite(value.qaDeadline) ? value.qaDeadline as number : null,
+    };
+  } catch {
+    return null;
   }
 }

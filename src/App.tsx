@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent as ReactMouseEvent } from 'react';
 import { Header } from './components/Header';
 import { GroupPicker } from './components/GroupPicker';
 import { DualTimer } from './components/DualTimer';
@@ -13,30 +13,26 @@ import { ProjectorView } from './components/ProjectorView';
 import { QrModal } from './components/QrModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { BackupPanel } from './components/BackupPanel';
-import { loadSessionState, saveSessionState, parseRosterInput } from './utils/storage';
-import { createBackup, type SessionBackup } from './utils/backup';
+import { loadSessionState, saveSessionState, loadClocks, CLOCK_KEY, standalone } from './utils/storage';
+import { estimateClass, prepareSetup, savedRoster, type ClassSetup } from './utils/classroom';
+import { createBackup, isFormLink, type SessionBackup } from './utils/backup';
 import { playChime, playWarningChime, playTick, playFanfare } from './utils/audio';
-import { SessionState, GroupItem, TimingMode, computePresentationMinutes, computeQaMinutes } from './types';
+import { SessionState, GroupItem, computePresentationMinutes, computeQaMinutes } from './types';
 import confetti from 'canvas-confetti';
 
-const CLOCK_KEY = 'presentation_facilitator_clocks_v1';
 const THEME_KEY = 'presentation_facilitator_theme_v1';
 
-function loadClocks(groupId: string | null) {
-  try {
-    const value = JSON.parse(localStorage.getItem(CLOCK_KEY) || 'null');
-    if (value?.groupId !== groupId) return null;
-    if (!Number.isFinite(value.presSeconds) || !Number.isFinite(value.qaSeconds)) return null;
-    return {
-      groupId: value.groupId as string | null,
-      presSeconds: value.presSeconds as number,
-      qaSeconds: value.qaSeconds as number,
-      presDeadline: Number.isFinite(value.presDeadline) ? value.presDeadline as number : null,
-      qaDeadline: Number.isFinite(value.qaDeadline) ? value.qaDeadline as number : null,
-    };
-  } catch {
-    return null;
-  }
+// A local file can be embedded in a viewer whose base URL belongs to the host.
+// Section shortcuts should focus the open document without loading any URL.
+function focusOfflineSection(event: ReactMouseEvent<HTMLDivElement>) {
+  if (event.defaultPrevented || !(event.target instanceof Element)) return;
+  const fragment = event.target.closest('a[href^="#"]')?.getAttribute('href');
+  if (!fragment) return;
+  const section = document.getElementById(fragment.slice(1));
+  if (!section) return;
+  event.preventDefault();
+  section.focus({ preventScroll: true });
+  section.scrollIntoView({ block: 'start' });
 }
 
 export default function App() {
@@ -49,6 +45,13 @@ export default function App() {
   });
   const [session, setSession] = useState<SessionState>(() => loadSessionState());
   const [setupVersion, setSetupVersion] = useState(0);
+  const [dirtySetup, setDirtySetup] = useState(false);
+  const [storageAvailable, setStorageAvailable] = useState<boolean | null>(null);
+  const [clocksSaved, setClocksSaved] = useState(true);
+  const updateTitle = useCallback((courseTitle: string) => setSession(prev => ({ ...prev, courseTitle })), []);
+  // A draw reorders the queue. Only saving or restoring a roster should change the editor.
+  const [roster, setRoster] = useState(() => savedRoster(session));
+  const summary = useMemo(() => estimateClass(roster.groups, session), [roster, session]);
   const [savedClocks] = useState(() => loadClocks(session.currentGroup?.id ?? null));
 
   // Centralized Group Draw Animation State
@@ -132,16 +135,13 @@ export default function App() {
     setCurrentRespondent(backup.session.currentRespondent);
     setAnsweredMembers(backup.session.answeredMembers);
     setSession(backup.session);
+    setRoster(savedRoster(backup.session));
     setSetupVersion((value) => value + 1);
   };
 
   // Persist session state to localStorage
   useEffect(() => {
-    saveSessionState({
-      ...session,
-      currentRespondent,
-      answeredMembers,
-    });
+    setStorageAvailable(saveSessionState({ ...session, currentRespondent, answeredMembers }));
   }, [session, currentRespondent, answeredMembers]);
 
   useEffect(() => {
@@ -153,8 +153,9 @@ export default function App() {
         presDeadline: presIsRunning ? presDeadlineRef.current : null,
         qaDeadline: qaIsRunning ? qaDeadlineRef.current : null,
       }));
+      setClocksSaved(true);
     } catch {
-      // Storage can be unavailable in private browsing.
+      setClocksSaved(false);
     }
   }, [session.currentGroup?.id, presSecondsRemaining, qaSecondsRemaining, presIsRunning, qaIsRunning]);
 
@@ -177,7 +178,7 @@ export default function App() {
             if (prev > 0 && next <= 0) {
               if (session.soundEnabled) playChime(session.volume);
               try {
-                confetti({ particleCount: 60, spread: 70, origin: { y: 0.6 } });
+                confetti({ disableForReducedMotion: true, particleCount: 60, spread: 70, origin: { y: 0.6 } });
               } catch {
                 // ignore
               }
@@ -200,7 +201,7 @@ export default function App() {
             if (prev > 0 && next <= 0) {
               if (session.soundEnabled) playChime(session.volume);
               try {
-                confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
+                confetti({ disableForReducedMotion: true, particleCount: 50, spread: 60, origin: { y: 0.6 } });
               } catch {
                 // ignore
               }
@@ -360,6 +361,9 @@ export default function App() {
     ]
   );
 
+  // The teacher can adjust a preset while the group draw is still animating.
+  const finishDraw = useRef(handleDrawNext);
+  finishDraw.current = handleDrawNext;
   const cancelGroupDraw = useCallback(() => {
     groupDrawGenerationRef.current += 1;
     if (groupDrawTimeoutRef.current !== null) {
@@ -381,7 +385,7 @@ export default function App() {
     if (session.pendingGroups.length === 0) {
       alert(session.presentedGroups.length === 0
         ? 'Add a roster in Classroom Setup before drawing a group.'
-        : 'All groups have presented in this session! Click "Reset All" to start a new class round.');
+        : 'All groups have been drawn. Use Reset All to start a new round.');
       return;
     }
 
@@ -389,7 +393,8 @@ export default function App() {
     const drawGeneration = ++groupDrawGenerationRef.current;
     let speed = 40;
     let iterations = 0;
-    const maxIterations = Math.min(26, Math.max(14, session.pendingGroups.length * 2));
+    const maxIterations = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? 1 : Math.min(26, Math.max(14, session.pendingGroups.length * 2));
 
     const step = () => {
       if (drawGeneration !== groupDrawGenerationRef.current) return;
@@ -410,7 +415,7 @@ export default function App() {
         const picked = session.pendingGroups[randomIndex];
         setIsDrawingGroup(false);
         setDrawingCandidate('');
-        handleDrawNext(picked);
+        finishDraw.current(picked);
 
         if (session.soundEnabled) {
           playFanfare(0.8);
@@ -418,6 +423,7 @@ export default function App() {
 
         try {
           confetti({
+            disableForReducedMotion: true,
             particleCount: 90,
             spread: 75,
             origin: { y: 0.55 },
@@ -430,35 +436,14 @@ export default function App() {
     };
 
     step();
-  }, [isDrawingGroup, session.pendingGroups, session.soundEnabled, handleDrawNext]);
+  }, [isDrawingGroup, session.pendingGroups, session.presentedGroups.length, session.soundEnabled]);
 
   // Thorough Reset All Groups & Session State
   const handleResetAll = useCallback(() => {
     // 1. Cancel any active group draw animation
     cancelGroupDraw();
 
-    // 2. Re-parse pristine group roster in original order if raw input is available
-    let allGroups: GroupItem[] = [];
-    if (session.rawGroupInput && session.rawGroupInput.trim()) {
-      allGroups = parseRosterInput(session.rawGroupInput);
-    }
-
-    if (!allGroups.length) {
-      const seen = new Set<string>();
-      const combined = [
-        ...session.pendingGroups,
-        ...session.presentedGroups,
-        ...(session.currentGroup ? [session.currentGroup] : []),
-      ];
-      for (const g of combined) {
-        if (!seen.has(g.id)) {
-          seen.add(g.id);
-          allGroups.push({ ...g, presentedAt: undefined });
-        }
-      }
-    } else {
-      allGroups = allGroups.map((g) => ({ ...g, presentedAt: undefined }));
-    }
+    const allGroups = roster.groups.map(group => ({ ...group, presentedAt: undefined }));
 
     // 3. Clear session groups & stage state
     setSession((prev) => ({
@@ -499,10 +484,7 @@ export default function App() {
     setQaSecondsRemaining(Math.round(cleanQaMins * 60));
   }, [
     cancelGroupDraw,
-    session.rawGroupInput,
-    session.pendingGroups,
-    session.presentedGroups,
-    session.currentGroup,
+    roster,
     session.presTimingMode,
     session.presMinutesPerMember,
     session.presentationMinutes,
@@ -540,92 +522,48 @@ export default function App() {
       session.presentationMinutes, session.qaTimingMode, session.qaMinutes, session.qaMinutesPerMember]);
 
   // Initialize from Setup Panel
-  const handleInitializeSetup = useCallback(
-    (params: {
-      courseTitle: string;
-      rawGroupInput: string;
-      pendingGroups: GroupItem[];
-      presTimingMode: TimingMode;
-      presMinutesPerMember: number;
-      presentationMinutes: number;
-      qaTimingMode: TimingMode;
-      qaMinutes: number;
-      qaMinutesPerMember: number;
-      qaFormUrl?: string;
-      peerEvalFormUrl: string;
-    }) => {
-      const rosterChanged = params.rawGroupInput.trim() !== session.rawGroupInput.trim();
-      const presRuleChanged = session.presTimingMode !== params.presTimingMode ||
-        (params.presTimingMode === 'per_member'
-          ? session.presMinutesPerMember !== params.presMinutesPerMember
-          : session.presentationMinutes !== params.presentationMinutes);
-      const qaRuleChanged = session.qaTimingMode !== params.qaTimingMode ||
-        (params.qaTimingMode === 'per_member'
-          ? session.qaMinutesPerMember !== params.qaMinutesPerMember
-          : session.qaMinutes !== params.qaMinutes);
-      if (rosterChanged && (session.currentGroup || session.presentedGroups.length > 0) &&
-          !window.confirm('Changing the roster will clear presentation progress and reset both timers. Continue?')) {
-        return false;
-      }
-      if (rosterChanged) cancelGroupDraw();
-      const updatedSession: SessionState = {
-        ...session,
-        courseTitle: params.courseTitle,
-        rawGroupInput: params.rawGroupInput,
-        pendingGroups: rosterChanged ? params.pendingGroups : session.pendingGroups,
-        presentedGroups: rosterChanged ? [] : session.presentedGroups,
-        currentGroup: rosterChanged ? null : session.currentGroup,
-        currentRespondent: rosterChanged ? null : currentRespondent,
-        answeredMembers: rosterChanged ? [] : answeredMembers,
-        presTimingMode: params.presTimingMode,
-        presMinutesPerMember: params.presMinutesPerMember,
-        presentationMinutes: params.presentationMinutes,
-        qaTimingMode: params.qaTimingMode,
-        qaMinutes: params.qaMinutes,
-        qaMinutesPerMember: params.qaMinutesPerMember,
-        qaFormUrl: params.qaFormUrl,
-        peerEvalFormUrl: params.peerEvalFormUrl,
-      };
+  const handleInitializeSetup = useCallback((params: ClassSetup) => {
+    if (isDrawingGroup) {
+      window.alert('Wait for the group draw to finish, then save. Your edits are still here.');
+      return false;
+    }
+    const { next, replacing, resetClass, resetPres, resetQa } = prepareSetup(
+      { ...session, currentRespondent, answeredMembers }, params, roster.raw
+    );
+    if (replacing && !window.confirm(
+      (params.groups.length ? 'Replace this roster?' : 'Remove all groups?') +
+      ' This clears the draw history and respondents and resets both timers.'
+    )) return false;
 
-      setSession(updatedSession);
-      if (rosterChanged) {
-        setCurrentRespondent(null);
-        setAnsweredMembers([]);
-      }
-
-      if (rosterChanged || presRuleChanged) {
-        setPresIsRunning(false);
-        presDeadlineRef.current = null;
-        hasWarnedPresRef.current = false;
-        const presM = computePresentationMinutes(
-          rosterChanged ? null : session.currentGroup,
-          params.presTimingMode,
-          params.presMinutesPerMember,
-          params.presentationMinutes
-        );
-        setPresSecondsRemaining(Math.round(presM * 60));
-      }
-
-      if (rosterChanged || qaRuleChanged) {
-        setQaIsRunning(false);
-        qaDeadlineRef.current = null;
-        hasWarnedQaRef.current = false;
-        const qaM = computeQaMinutes(
-          rosterChanged ? null : session.currentGroup,
-          params.qaTimingMode,
-          params.qaMinutes,
-          params.qaMinutesPerMember
-        );
-        setQaSecondsRemaining(Math.round(qaM * 60));
-      }
-      return true;
-    },
-    [session, currentRespondent, answeredMembers, cancelGroupDraw]
-  );
+    setSession(next);
+    if (params.rawGroupInput !== roster.raw || resetClass) setRoster(savedRoster(next));
+    if (resetClass) {
+      setCurrentRespondent(null);
+      setAnsweredMembers([]);
+    }
+    if (resetPres) {
+      setPresIsRunning(false);
+      presDeadlineRef.current = null;
+      hasWarnedPresRef.current = false;
+      const minutes = computePresentationMinutes(
+        next.currentGroup, next.presTimingMode, next.presMinutesPerMember, next.presentationMinutes
+      );
+      setPresSecondsRemaining(Math.round(minutes * 60));
+    }
+    if (resetQa) {
+      setQaIsRunning(false);
+      qaDeadlineRef.current = null;
+      hasWarnedQaRef.current = false;
+      const minutes = computeQaMinutes(next.currentGroup, next.qaTimingMode, next.qaMinutes, next.qaMinutesPerMember);
+      setQaSecondsRemaining(Math.round(minutes * 60));
+    }
+    return true;
+  }, [session, currentRespondent, answeredMembers, isDrawingGroup, roster.raw]);
 
   // Set Presentation Rate
   const handleSetPresPerMember = useCallback(
     (rate: number) => {
+      if (session.presTimingMode === 'per_member' && session.presMinutesPerMember === rate) return;
       setSession((prev) => ({
         ...prev,
         presTimingMode: 'per_member',
@@ -633,28 +571,24 @@ export default function App() {
       }));
       setPresIsRunning(false);
       presDeadlineRef.current = null;
+      hasWarnedPresRef.current = false;
       const newMins = computePresentationMinutes(session.currentGroup, 'per_member', rate, session.presentationMinutes);
       setPresSecondsRemaining(Math.round(newMins * 60));
     },
-    [session.currentGroup, session.presentationMinutes]
+    [session.currentGroup, session.presentationMinutes, session.presMinutesPerMember, session.presTimingMode]
   );
 
   // Set Q&A Duration
   const handleSetQaDuration = useCallback(
-    (qaMin: number, isProportional: boolean = false) => {
-      setSession((prev) => ({
-        ...prev,
-        qaTimingMode: isProportional ? 'per_member' : 'fixed',
-        qaMinutes: qaMin,
-      }));
+    (qaMinutes: number) => {
+      if (session.qaTimingMode === 'fixed' && session.qaMinutes === qaMinutes) return;
+      setSession(prev => ({ ...prev, qaTimingMode: 'fixed', qaMinutes }));
       setQaIsRunning(false);
       qaDeadlineRef.current = null;
-      const newMins = isProportional
-        ? computeQaMinutes(session.currentGroup, 'per_member', qaMin, 0.5)
-        : qaMin;
-      setQaSecondsRemaining(Math.round(newMins * 60));
+      hasWarnedQaRef.current = false;
+      setQaSecondsRemaining(Math.round(qaMinutes * 60));
     },
-    [session.currentGroup]
+    [session.qaTimingMode, session.qaMinutes]
   );
 
   // Random draw member to answer via shortcut or external call
@@ -669,7 +603,7 @@ export default function App() {
     handleSelectRespondent(picked);
     if (session.soundEnabled) playFanfare(0.6);
     try {
-      confetti({ particleCount: 40, spread: 60, origin: { y: 0.5 } });
+      confetti({ disableForReducedMotion: true, particleCount: 40, spread: 60, origin: { y: 0.5 } });
     } catch {
       // ignore
     }
@@ -678,22 +612,27 @@ export default function App() {
   // Keyboard Shortcuts Listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (e.key === 'Escape') {
+      const target = e.target instanceof Element ? e.target : null;
+      if (e.key === 'Escape' && !e.repeat && !e.isComposing) {
         if (isShortcutsOpen) setIsShortcutsOpen(false);
         else if (qrModalData.isOpen) setQrModalData((prev) => ({ ...prev, isOpen: false }));
         else if (isProjectorOpen) setIsProjectorOpen(false);
         return;
       }
       if (
-        e.repeat || e.altKey || e.ctrlKey || e.metaKey ||
+        e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.ctrlKey || e.metaKey ||
+        document.querySelector('[role="dialog"][aria-modal="true"]:not([data-projector])') ||
         isShortcutsOpen || qrModalData.isOpen ||
-        target?.closest('input, textarea, select, button, a, [contenteditable], [role="button"]')
+        target?.closest('input, textarea, select, [contenteditable]') ||
+        (e.code === 'Space' && target?.closest('button, a, [role="button"]'))
       ) {
         return;
       }
 
-      if (e.code === 'Space') {
+      if (e.key === '?' && !isProjectorOpen) {
+        e.preventDefault();
+        setIsShortcutsOpen(true);
+      } else if (e.code === 'Space') {
         e.preventDefault();
         handleTogglePresTimer();
       } else if (e.key === 'q' || e.key === 'Q') {
@@ -701,7 +640,7 @@ export default function App() {
         handleToggleQaTimer();
       } else if (e.key === 'a' || e.key === 'A') {
         e.preventDefault();
-        triggerRespondentDraw();
+        if (!isDrawingGroup) triggerRespondentDraw();
       } else if (e.key === 'n' || e.key === 'N') {
         e.preventDefault();
         handleTriggerGroupDraw();
@@ -733,13 +672,17 @@ export default function App() {
     isShortcutsOpen,
     qrModalData.isOpen,
     isProjectorOpen,
+    isDrawingGroup,
   ]);
 
+  const formUrl = isFormLink(session.peerEvalFormUrl) ? session.peerEvalFormUrl : '';
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased selection:bg-indigo-500 selection:text-white">
+    <div onClick={standalone ? focusOfflineSection : undefined} className="min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased selection:bg-indigo-500 selection:text-white">
       {/* Top Header */}
       <Header
         courseTitle={session.courseTitle}
+        dirtySetup={dirtySetup}
+        storageAvailable={storageAvailable && clocksSaved}
         theme={theme}
         onToggleTheme={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}
         soundEnabled={session.soundEnabled}
@@ -750,19 +693,15 @@ export default function App() {
 
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
-        {session.pendingGroups.length === 0 && session.presentedGroups.length === 0 && (
-          <a href="#setup-section" className="block rounded-2xl border border-indigo-500/40 bg-indigo-950/40 px-5 py-4 text-sm font-semibold text-indigo-100 hover:bg-indigo-950/70 focus:outline-none focus:ring-2 focus:ring-indigo-400">
-            Add your groups in Classroom Setup to begin <span aria-hidden="true">↓</span>
-          </a>
-        )}
         {/* Top Section: Group Picker (Left) & Separated Timers + Q&A Respondent Draw (Right) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-5">
+          <div className="min-w-0 lg:col-span-5">
             <GroupPicker
               pendingGroups={session.pendingGroups}
               presentedGroups={session.presentedGroups}
               currentGroup={session.currentGroup}
-              soundEnabled={session.soundEnabled}
+              students={summary.students}
+              classMinutes={summary.total}
               isDrawingGroup={isDrawingGroup}
               drawingCandidate={drawingCandidate}
               onDrawNext={handleTriggerGroupDraw}
@@ -771,7 +710,7 @@ export default function App() {
             />
           </div>
 
-          <div className="lg:col-span-7">
+          <div className="min-w-0 lg:col-span-7">
             <DualTimer
               currentGroup={session.currentGroup}
               presSecondsRemaining={presSecondsRemaining}
@@ -800,6 +739,7 @@ export default function App() {
               }}
               onSetQaDuration={handleSetQaDuration}
 
+              isDrawingGroup={isDrawingGroup}
               currentRespondent={currentRespondent}
               answeredMembers={answeredMembers}
               soundEnabled={session.soundEnabled}
@@ -809,20 +749,21 @@ export default function App() {
           </div>
         </div>
 
-        {/* Bottom Section: Forms Hub & Setup Roster */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-5">
-            <FormsHub
-              peerEvalUrl={session.peerEvalFormUrl}
-              onOpenQr={(title, url) => setQrModalData({ isOpen: true, title, url })}
-            />
+        <div className="class-settings grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="class-support contents lg:col-span-5 lg:flex lg:min-w-0 lg:flex-col lg:gap-6 lg:self-start">
+            <FormsHub peerEvalUrl={formUrl} onOpenQr={(title, url) => setQrModalData({ isOpen: true, title, url })} />
+            <div className="order-last min-w-0">
+              <BackupPanel onExport={exportBackup} onRestore={restoreBackup} dirty={dirtySetup} />
+            </div>
           </div>
-
-          <div className="lg:col-span-7">
+          <div className="min-w-0 lg:col-span-7">
             <SetupPanel
               key={setupVersion}
               courseTitle={session.courseTitle}
-              rawGroupInput={session.rawGroupInput}
+              rawGroupInput={roster.raw}
+              savedGroups={roster.groups}
+              originalImport={roster.originalImport}
+              onDirtyChange={setDirtySetup}
               presTimingMode={session.presTimingMode}
               presMinutesPerMember={session.presMinutesPerMember}
               presentationMinutes={session.presentationMinutes}
@@ -830,12 +771,11 @@ export default function App() {
               qaMinutes={session.qaMinutes}
               qaMinutesPerMember={session.qaMinutesPerMember}
               peerEvalFormUrl={session.peerEvalFormUrl}
-              onUpdateCourseTitle={(title) => setSession((prev) => ({ ...prev, courseTitle: title }))}
+              onUpdateCourseTitle={updateTitle}
               onInitialize={handleInitializeSetup}
             />
           </div>
         </div>
-        <BackupPanel onExport={exportBackup} onRestore={restoreBackup} />
       </main>
 
       {/* Projector View Overlay (Separated Clocks + Q&A Respondent Showcase) */}
@@ -862,8 +802,7 @@ export default function App() {
 
         qaSecondsRemaining={qaSecondsRemaining}
         qaIsRunning={qaIsRunning}
-        qaTimingMode={session.qaTimingMode}
-        qaMinutes={session.qaMinutes}
+        qaMinutes={computeQaMinutes(session.currentGroup, session.qaTimingMode, session.qaMinutes, session.qaMinutesPerMember)}
         onToggleQaTimer={handleToggleQaTimer}
         onResetQaTimer={handleResetQaTimer}
 
@@ -872,18 +811,9 @@ export default function App() {
         soundEnabled={session.soundEnabled}
         onSelectRespondent={handleSelectRespondent}
 
-        onOpenQr={() => {
-          const formUrl = session.peerEvalFormUrl;
-          if (formUrl) {
-            setQrModalData({
-              isOpen: true,
-              title: 'Student Peer Evaluation Form',
-              url: formUrl,
-            });
-          } else {
-            alert('Please configure a Peer Evaluation Form URL first in the setup panel.');
-          }
-        }}
+        onOpenQr={formUrl ? () => setQrModalData({
+          isOpen: true, title: 'Student Peer Evaluation Form', url: formUrl,
+        }) : undefined}
       />
 
       <QrModal

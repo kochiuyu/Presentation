@@ -16,7 +16,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
     { key: 'Q', desc: 'Start or Pause the Q&A Discussion timer' },
     { key: 'N', desc: 'Draw next random student group (resets timers for new group)' },
     { key: 'A', desc: 'Draw a random respondent from the current group' },
-    { key: 'P', desc: 'Toggle Fullscreen / Lecture Hall Projector Mode' },
+    { key: 'P', desc: 'Open or close projector view' },
     { key: 'R', desc: 'Reset Presentation timer to original duration' },
     { key: 'Shift + R', desc: 'Reset Q&A timer to original duration' },
     { key: 'M', desc: 'Toggle audio sound chime / mute' },
@@ -25,7 +25,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="shortcuts-dialog-title" tabIndex={-1} className="relative w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 text-slate-100 shadow-2xl">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="shortcuts-dialog-title" tabIndex={-1} className="relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-6 text-slate-100 shadow-2xl">
         <button
           onClick={onClose}
           className="absolute right-4 top-4 rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white transition"
@@ -40,7 +40,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
           </div>
           <div>
             <h3 id="shortcuts-dialog-title" className="font-bold text-lg text-white">Keyboard Shortcuts</h3>
-            <p className="text-xs text-slate-400">Control your classroom session hands-free</p>
+            <p className="text-xs text-slate-400">Press ? to open this guide. Shortcuts pause while you type.</p>
           </div>
         </div>
 

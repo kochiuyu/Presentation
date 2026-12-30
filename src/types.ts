@@ -52,7 +52,7 @@ export interface Preset {
 }
 
 export function computePresentationMinutes(
-  group: GroupItem | null,
+  group: Pick<GroupItem, 'members'> | null,
   mode: TimingMode,
   perMemberRate: number,
   fixedMinutes: number,
@@ -66,7 +66,7 @@ export function computePresentationMinutes(
 }
 
 export function computeQaMinutes(
-  group: GroupItem | null,
+  group: Pick<GroupItem, 'members'> | null,
   mode: TimingMode,
   fixedMinutes: number,
   perMemberRate: number = 0.5,
@@ -77,4 +77,18 @@ export function computeQaMinutes(
     return Math.round(count * perMemberRate * 10) / 10;
   }
   return fixedMinutes;
+}
+
+export function clockStatus(seconds: number, running: boolean, duration: number) {
+  if (seconds < 0) return 'Overtime';
+  if (seconds === 0) return 'Time up';
+  if (running) return 'Running';
+  return seconds === Math.round(duration * 60) ? 'Ready' : 'Paused';
+}
+
+export function formatTime(seconds: number) {
+  if (!Number.isFinite(seconds)) return '00:00';
+  const value = Math.abs(seconds);
+  const minutes = String(Math.floor(value / 60)).padStart(2, '0');
+  return (seconds < 0 ? '+' : '') + minutes + ':' + String(value % 60).padStart(2, '0');
 }

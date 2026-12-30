@@ -7,10 +7,13 @@ export function useDialogFocus(isOpen: boolean) {
     if (!isOpen) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>(
       'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
     ) ?? []);
-    (focusable()[0] ?? dialog)?.focus();
+    const start = dialog?.hasAttribute('data-projector') ? dialog : focusable()[0] ?? dialog;
+    start?.focus({ preventScroll: true });
 
     const keepFocusInside = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
@@ -24,7 +27,7 @@ export function useDialogFocus(isOpen: boolean) {
       }
       const first = items[0];
       const last = items[items.length - 1];
-      if (event.shiftKey && (document.activeElement === first || !dialog?.contains(document.activeElement))) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog || !dialog?.contains(document.activeElement))) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && (document.activeElement === last || !dialog?.contains(document.activeElement))) {
@@ -35,7 +38,8 @@ export function useDialogFocus(isOpen: boolean) {
     document.addEventListener('keydown', keepFocusInside);
     return () => {
       document.removeEventListener('keydown', keepFocusInside);
-      previousFocus?.focus();
+      document.body.style.overflow = previousOverflow;
+      previousFocus?.focus({ preventScroll: true });
     };
   }, [isOpen]);
 

@@ -1,37 +1,23 @@
 import React, { useState } from 'react';
 import { Settings, Check, ListChecks, Calculator } from 'lucide-react';
-import { parseRosterInput } from '../utils/storage';
-import { GroupItem, TimingMode } from '../types';
-import { RosterEditor } from './RosterEditor';
+import { hasEntry, previewRoster } from '../utils/roster';
+import { keepHiddenDurations, timingLimits, type ClassSetup, type Timings } from '../utils/classroom';
+import { isFormLink } from '../utils/backup';
+import type { GroupItem, TimingMode } from '../types';
+import { RosterEditor, focusField, startEditor } from './RosterEditor';
 
-interface SetupPanelProps {
+interface SetupPanelProps extends Timings {
   courseTitle: string;
   rawGroupInput: string;
-  presTimingMode: TimingMode;
-  presMinutesPerMember: number;
-  presentationMinutes: number;
-  qaTimingMode: TimingMode;
-  qaMinutes: number;
-  qaMinutesPerMember: number;
-  qaFormUrl?: string;
+  savedGroups: GroupItem[];
+  originalImport?: string;
   peerEvalFormUrl: string;
   onUpdateCourseTitle?: (title: string) => void;
-  onInitialize: (params: {
-    courseTitle: string;
-    rawGroupInput: string;
-    pendingGroups: GroupItem[];
-    presTimingMode: TimingMode;
-    presMinutesPerMember: number;
-    presentationMinutes: number;
-    qaTimingMode: TimingMode;
-    qaMinutes: number;
-    qaMinutesPerMember: number;
-    qaFormUrl?: string;
-    peerEvalFormUrl: string;
-  }) => boolean;
+  onInitialize: (params: ClassSetup) => boolean;
+  onDirtyChange: (dirty: boolean) => void;
 }
 
-export const SetupPanel: React.FC<SetupPanelProps> = ({
+export const SetupPanel = React.memo(function SetupPanel({
   courseTitle: initialCourse,
   rawGroupInput: initialRaw,
   presTimingMode: initialPresMode,
@@ -40,13 +26,13 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
   qaTimingMode: initialQaMode,
   qaMinutes: initialQaMin,
   qaMinutesPerMember: initialQaRate,
-  qaFormUrl: initialQaUrl,
+  savedGroups, originalImport, onDirtyChange,
   peerEvalFormUrl: initialPeerUrl,
   onUpdateCourseTitle,
   onInitialize,
-}) => {
+}: SetupPanelProps) {
   const [courseTitle, setCourseTitle] = useState(initialCourse);
-  const [rawText, setRawText] = useState(initialRaw);
+  const [roster, setRoster] = useState(() => startEditor(initialRaw));
 
   // Sync courseTitle if initialCourse changes externally
   React.useEffect(() => {
@@ -69,48 +55,73 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
   React.useEffect(() => setQaTimingMode(initialQaMode), [initialQaMode]);
   React.useEffect(() => setQaFixed(initialQaMin), [initialQaMin]);
 
-  const [qaUrl, setQaUrl] = useState(initialQaUrl);
   const [peerUrl, setPeerUrl] = useState(initialPeerUrl);
   const [justSaved, setJustSaved] = useState(false);
   const [titleSaved, setTitleSaved] = useState(false);
+  const preview = React.useMemo(() =>
+    previewRoster(roster, { raw: initialRaw, groups: savedGroups }), [roster, initialRaw, savedGroups]);
+  const timing = {
+    presTimingMode, presMinutesPerMember: presRate, presentationMinutes: presFixed,
+    qaTimingMode, qaMinutes: qaFixed, qaMinutesPerMember: qaRate,
+  };
 
-  const parsedItems = parseRosterInput(rawText);
+  const dirty = hasEntry(roster.entry) || Boolean(roster.extra?.trim()) || roster.raw !== initialRaw ||
+    peerUrl !== initialPeerUrl || presTimingMode !== initialPresMode || presRate !== initialPresRate ||
+    presFixed !== initialPresMin || qaTimingMode !== initialQaMode || qaFixed !== initialQaMin || qaRate !== initialQaRate;
+  React.useEffect(() => {
+    onDirtyChange(dirty);
+    if (dirty) setJustSaved(false);
+  }, [dirty, onDirtyChange]);
 
-  const handleInit = () => {
-    const invalidTimeInput = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="number"]'))
-      .find((input) => !input.checkValidity());
-    if (invalidTimeInput) {
-      invalidTimeInput.reportValidity();
+  const fixRoster = () => {
+    const field = preview.field ?? 'group-name';
+    setRoster(previous => ({ ...previous, tab: field === 'group-roster' ? 'paste' : 'guided' }));
+    focusField(field);
+  };
+
+  const handleInit = (returnToClass = false) => {
+    if (preview.error) return fixRoster();
+    const invalid = Array.from(document.querySelectorAll<HTMLInputElement>('#setup-section input[type="number"]'))
+      .find(input => !input.checkValidity());
+    if (invalid) {
+      invalid.scrollIntoView({ block: 'center' });
+      invalid.reportValidity();
       return;
     }
 
     const formUrl = peerUrl.trim();
-    if (formUrl) {
-      try {
-        const protocol = new URL(formUrl).protocol;
-        if (protocol !== 'http:' && protocol !== 'https:') throw new Error('Unsupported link');
-      } catch {
-        alert('Enter a full http:// or https:// form link.');
-        return;
-      }
+    if (formUrl && !isFormLink(formUrl)) {
+      alert('Enter a full http:// or https:// form link.');
+      focusField('peer-form-url');
+      return;
     }
+    const durations = keepHiddenDurations(timing, {
+      presTimingMode: initialPresMode, presMinutesPerMember: initialPresRate, presentationMinutes: initialPresMin,
+      qaTimingMode: initialQaMode, qaMinutes: initialQaMin, qaMinutesPerMember: initialQaRate,
+    });
     const saved = onInitialize({
+      ...durations,
       courseTitle: courseTitle.trim() || 'Presentation Session',
-      rawGroupInput: rawText,
-      pendingGroups: parsedItems,
-      presTimingMode,
-      presMinutesPerMember: Number(presRate) || 2,
-      presentationMinutes: Number(presFixed) || 14,
-      qaTimingMode,
-      qaMinutes: Number(qaFixed) || 5,
-      qaMinutesPerMember: Number(qaRate) || 0.5,
+      rawGroupInput: preview.raw,
+      groups: preview.groups,
       peerEvalFormUrl: formUrl,
     });
+    if (!saved) return;
 
-    if (saved) {
-      setJustSaved(true);
-      setTimeout(() => setJustSaved(false), 2500);
-    }
+    setPresFixed(durations.presentationMinutes);
+    setPresRate(durations.presMinutesPerMember);
+    setQaFixed(durations.qaMinutes);
+    setQaRate(durations.qaMinutesPerMember);
+    setRoster(startEditor(preview.raw, roster.tab));
+    setPeerUrl(formUrl);
+    setJustSaved(true);
+    setTimeout(() => setJustSaved(false), 2500);
+    if (returnToClass) requestAnimationFrame(() => {
+      const target = document.getElementById('class-draw');
+      if (location.hash && /^https?:$/.test(location.protocol)) history.replaceState(history.state, '', '#class-draw');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'start' });
+    });
   };
 
   const handleQuickSaveTitle = () => {
@@ -122,15 +133,15 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
   };
 
   return (
-    <section id="setup-section" className="rounded-2xl border border-slate-800 bg-slate-900 p-5 md:p-6 shadow-xl scroll-mt-36 sm:scroll-mt-20">
+    <section id="setup-section" tabIndex={-1} className="rounded-2xl border border-slate-800 bg-slate-900 p-5 md:p-6 shadow-xl scroll-mt-36 sm:scroll-mt-20">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
         <div className="flex items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/10 text-sky-400 border border-sky-500/20">
             <Settings className="h-4 w-4" />
           </div>
           <div>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-sky-400">Classroom Setup & Timings</span>
-            <h2 className="text-lg font-bold text-white">Course & Roster Configuration</h2>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-sky-400">Classroom setup</span>
+            <h2 className="text-lg font-bold text-white">Course, timing &amp; groups</h2>
           </div>
         </div>
 
@@ -141,7 +152,7 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
         <div>
           <div className="flex items-center justify-between mb-1">
             <label htmlFor="course-title" className="block text-xs font-semibold text-slate-300">
-              Course Title / Presentation Session Name
+              Course or session title
             </label>
             <span className="text-[11px] text-indigo-300 font-medium">
               Editable for any course
@@ -150,7 +161,7 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
           <div className="flex items-center gap-2">
             <input
               id="course-title"
-              type="text"
+              type="text" maxLength={500}
               value={courseTitle}
               onChange={(e) => {
                 setCourseTitle(e.target.value);
@@ -159,7 +170,7 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
                 }
               }}
               placeholder="Course or session name"
-              className="flex-1 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2 text-xs text-slate-200 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none"
+              className="min-w-0 flex-1 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2 text-xs text-slate-200 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none"
             />
             {onUpdateCourseTitle && (
               <button
@@ -181,14 +192,14 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
         <div className="rounded-xl border border-slate-800/80 bg-slate-950/70 p-3.5 space-y-3">
           <div className="flex items-center gap-2 text-xs font-bold text-indigo-300 border-b border-slate-800/80 pb-2">
             <Calculator className="h-4 w-4" />
-            <span>Time Limit Rules (Proportional vs Fixed)</span>
+            <span>Time per group</span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             {/* Presentation Rule */}
             <div className="space-y-2">
               <span className="block font-semibold text-slate-200">
-                1. Presentation Duration Rule:
+                Presentation
               </span>
               <div className="flex gap-2">
                 <button
@@ -201,7 +212,7 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
                       : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
                   }`}
                 >
-                  ⚡ Proportional (per member)
+                  Per student
                 </button>
                 <button
                   type="button"
@@ -213,15 +224,15 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
                       : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
                   }`}
                 >
-                  ⏱ Fixed Duration
+                  Fixed time
                 </button>
               </div>
 
               {presTimingMode === 'per_member' ? (
-                <div className="flex items-center gap-2 pt-1">
-                  <span className="text-slate-400">Minutes per member:</span>
-                  <div className="flex gap-1.5">
-                    {[1, 2, 1.5].map((val) => (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-slate-400">Minutes per student</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[1, 1.5, 2].map((val) => (
                       <button
                         key={val}
                         type="button"
@@ -237,25 +248,22 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
                     ))}
                     <input
                       aria-label="Presentation minutes per member"
-                      type="number"
-                      step="0.5"
-                      min="0.5"
-                      max="10"
-                      value={presRate}
+                      type="number" required
+                      {...timingLimits.presMinutesPerMember}
+                      value={presRate || ''}
                       onChange={(e) => setPresRate(Number(e.target.value))}
                       className="w-16 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-xs text-white font-mono focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
                 </div>
               ) : (
-                <div className="flex items-center gap-2 pt-1">
-                  <span className="text-slate-400">Fixed Total Minutes:</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-slate-400">Presentation minutes</span>
                   <input
                     aria-label="Fixed presentation minutes"
-                    type="number"
-                    min="1"
-                    max="60"
-                    value={presFixed}
+                    type="number" required
+                    {...timingLimits.presentationMinutes}
+                    value={presFixed || ''}
                     onChange={(e) => setPresFixed(Number(e.target.value))}
                     className="w-20 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs text-white font-mono focus:border-indigo-500 focus:outline-none"
                   />
@@ -266,7 +274,7 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
             {/* Q&A Rule */}
             <div className="space-y-2">
               <span className="block font-semibold text-slate-200">
-                2. Q&A Phase Duration Rule:
+                Q&amp;A
               </span>
               <div className="flex gap-2">
                 <button
@@ -279,7 +287,7 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
                       : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
                   }`}
                 >
-                  ⏱ Fixed Duration
+                  Fixed time
                 </button>
                 <button
                   type="button"
@@ -291,14 +299,14 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
                       : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
                   }`}
                 >
-                  ⚡ Proportional (per member)
+                  Per student
                 </button>
               </div>
 
               {qaTimingMode === 'fixed' ? (
-                <div className="flex items-center gap-2 pt-1">
-                  <span className="text-slate-400">Fixed Q&A Minutes:</span>
-                  <div className="flex gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-slate-400">Q&amp;A minutes</span>
+                  <div className="flex flex-wrap gap-1.5">
                     {[5, 3, 2].map((val) => (
                       <button
                         key={val}
@@ -315,25 +323,22 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
                     ))}
                     <input
                       aria-label="Fixed Q&A minutes"
-                      type="number"
-                      min="1"
-                      max="30"
-                      value={qaFixed}
+                      type="number" required
+                      {...timingLimits.qaMinutes}
+                      value={qaFixed || ''}
                       onChange={(e) => setQaFixed(Number(e.target.value))}
                       className="w-16 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-xs text-white font-mono focus:border-emerald-500 focus:outline-none"
                     />
                   </div>
                 </div>
               ) : (
-                <div className="flex items-center gap-2 pt-1">
-                  <span className="text-slate-400">Minutes per member:</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-slate-400">Minutes per student</span>
                   <input
                     aria-label="Q&A minutes per member"
-                    type="number"
-                    step="0.5"
-                    min="0.5"
-                    max="5"
-                    value={qaRate}
+                    type="number" required
+                    {...timingLimits.qaMinutesPerMember}
+                    value={qaRate || ''}
                     onChange={(e) => setQaRate(Number(e.target.value))}
                     className="w-20 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs text-white font-mono focus:border-emerald-500 focus:outline-none"
                   />
@@ -343,16 +348,20 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
           </div>
         </div>
 
-        <RosterEditor value={rawText} onChange={setRawText} />
+        <RosterEditor
+          value={roster} onChange={setRoster} preview={preview} timing={timing} saved={savedGroups} savedText={initialRaw}
+          originalImport={originalImport}
+          onSave={() => handleInit(true)} onFix={fixRoster}
+        />
 
-        {/* Peer Evaluation Google Form URL */}
+        {/* Evaluation form link */}
         <div>
           <div className="flex items-center justify-between mb-1">
             <label htmlFor="peer-form-url" className="block text-xs font-semibold text-slate-300">
-              Peer Evaluation Google Form URL
+              Evaluation form link
             </label>
             <span className="text-[11px] text-indigo-400 font-medium">
-              Audience & Peer Grading Form
+              Optional
             </span>
           </div>
           <input
@@ -364,27 +373,27 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({
             className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs text-slate-200 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none font-mono"
           />
           <p className="mt-1 text-[11px] text-slate-500 flex items-center gap-1.5">
-            <span>Configured URL:</span>
-            <span className="text-slate-400 font-mono truncate">{peerUrl || 'Not configured'}</span>
+            <span>Saved link</span>
+            <span className="min-w-0 text-slate-400 font-mono truncate">{initialPeerUrl || 'None'}</span>
           </p>
         </div>
 
         {/* Save button */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
           <p className="text-xs text-slate-500">
-            Changes are saved in this browser. Changing a time rule resets that clock.
+            Saving applies all setup fields. Changing a time rule resets that clock.
           </p>
 
           <button
-            onClick={handleInit}
+            onClick={() => handleInit()}
             className="flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-6 py-2.5 text-xs font-bold text-white shadow-md shadow-indigo-600/30 transition active:scale-95"
           >
             {justSaved ? <Check className="h-4 w-4 text-emerald-300" /> : <ListChecks className="h-4 w-4" />}
-            <span>{justSaved ? 'Changes Applied & Saved!' : 'Apply Changes & Save'}</span>
+            <span>{justSaved ? 'Changes applied' : 'Apply Changes & Save'}</span>
           </button>
         </div>
       </div>
     </section>
   );
-};
+});
 

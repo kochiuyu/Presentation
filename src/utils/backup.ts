@@ -23,8 +23,8 @@ function isGroup(value: unknown): value is GroupItem {
     (value.presentedAt === undefined || typeof value.presentedAt === 'string');
 }
 
-function isHttpUrl(value: string): boolean {
-  if (!value) return true;
+export function isFormLink(value: string): boolean {
+  if (!/^https?:\/\//i.test(value)) return false;
   try {
     const protocol = new URL(value).protocol;
     return protocol === 'http:' || protocol === 'https:';
@@ -76,7 +76,7 @@ export function parseBackup(text: string): SessionBackup {
       !validNumber(session.presentationMinutes, 1, 60) ||
       !validNumber(session.qaMinutes, 1, 30) ||
       !validNumber(session.qaMinutesPerMember, 0.5, 5) ||
-      typeof session.peerEvalFormUrl !== 'string' || !isHttpUrl(session.peerEvalFormUrl) ||
+      typeof session.peerEvalFormUrl !== 'string' || (session.peerEvalFormUrl !== '' && !isFormLink(session.peerEvalFormUrl)) ||
       typeof session.soundEnabled !== 'boolean' ||
       !validNumber(session.volume, 0, 1) ||
       typeof session.oneMinuteWarning !== 'boolean' ||

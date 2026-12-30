@@ -1,21 +1,8 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import fs from 'fs';
-import { defineConfig, Plugin } from 'vite';
-
-function copyIndexTo404(): Plugin {
-  return {
-    name: 'copy-index-to-404',
-    closeBundle() {
-      const distIndex = path.resolve('dist/index.html');
-      const dist404 = path.resolve('dist/404.html');
-      if (fs.existsSync(distIndex)) {
-        fs.copyFileSync(distIndex, dist404);
-      }
-    },
-  };
-}
+import { defineConfig } from 'vite';
+import { classroomPages } from './src/utils/exportHtml.ts';
 
 export default defineConfig(() => {
   // If running in GitHub Actions, automatically detect the repository name from GITHUB_REPOSITORY (e.g. "kochiuyu/Presentation")
@@ -26,7 +13,7 @@ export default defineConfig(() => {
 
   return {
     base,
-    plugins: [react(), tailwindcss(), copyIndexTo404()],
+    plugins: [react(), tailwindcss(), classroomPages()],
     resolve: {
       alias: {
         '@': path.resolve('.'),

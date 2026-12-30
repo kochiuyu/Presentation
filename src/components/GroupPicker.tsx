@@ -6,7 +6,8 @@ interface GroupPickerProps {
   pendingGroups: GroupItem[];
   presentedGroups: GroupItem[];
   currentGroup: GroupItem | null;
-  soundEnabled: boolean;
+  students: number;
+  classMinutes: number;
   isDrawingGroup: boolean;
   drawingCandidate: string;
   onDrawNext: () => void;
@@ -18,7 +19,8 @@ export const GroupPicker: React.FC<GroupPickerProps> = ({
   pendingGroups,
   presentedGroups,
   currentGroup,
-  soundEnabled: _soundEnabled,
+  students,
+  classMinutes,
   isDrawingGroup,
   drawingCandidate,
   onDrawNext,
@@ -30,18 +32,18 @@ export const GroupPicker: React.FC<GroupPickerProps> = ({
   const progressPercent = totalCount === 0 ? 0 : Math.round((presentedCount / totalCount) * 100);
 
   const handleConfirmReset = () => {
-    if (window.confirm('Reset all groups? This will move all presented groups back to the pending pool for the next session.')) {
+    if (window.confirm('Return every group to the pool? This clears the draw history and respondents and resets both clocks.')) {
       onResetAll();
     }
   };
 
   return (
-    <section className="flex flex-col gap-5 rounded-2xl border border-slate-800 bg-slate-900 p-5 md:p-6 shadow-xl">
+    <section id="class-draw" aria-label="Group draw" tabIndex={-1} className="flex h-full min-w-0 flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-5 md:p-6 shadow-xl">
       {/* Top Header & Metrics */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
         <div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">Random Group Picker</span>
-          <h2 className="text-xl font-bold text-white">Active Presenter</h2>
+          <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">Group draw</span>
+          <h2 className="text-xl font-bold text-white">{currentGroup ? 'Active presenter' : totalCount ? 'Presentation queue' : 'Set up your class'}</h2>
         </div>
 
         {/* Status Metrics */}
@@ -53,13 +55,13 @@ export const GroupPicker: React.FC<GroupPickerProps> = ({
           <span className="text-slate-600">/</span>
           <div className="flex items-center gap-1.5 text-emerald-400">
             <span className="h-2 w-2 rounded-full bg-emerald-400" />
-            <span>{presentedCount} Presented</span>
+            <span>{presentedCount} Drawn</span>
           </div>
         </div>
       </div>
 
       {/* Main Presenter Hero Showcase */}
-      <div className="relative overflow-hidden rounded-2xl border-2 border-indigo-500/40 bg-gradient-to-br from-indigo-950/40 via-slate-900 to-slate-950 p-6 md:p-8 flex flex-col items-center justify-center min-h-[190px] text-center shadow-inner">
+      <div className="relative overflow-hidden rounded-2xl border-2 border-indigo-500/40 bg-gradient-to-br from-indigo-950/40 via-slate-900 to-slate-950 min-w-0 p-5 md:p-6 flex flex-1 flex-col items-center justify-center min-h-[155px] text-center shadow-inner">
         {/* Glow decoration */}
         <div className="absolute -top-12 -right-12 h-36 w-36 rounded-full bg-indigo-500/10 blur-2xl pointer-events-none" />
 
@@ -78,19 +80,19 @@ export const GroupPicker: React.FC<GroupPickerProps> = ({
             <span className="rounded-full bg-indigo-500/20 border border-indigo-400/30 px-3.5 py-1 text-xs font-black uppercase tracking-wider text-indigo-300 mb-2">
               NOW ON STAGE
             </span>
-            <h3 className="text-2xl md:text-4xl font-black text-white tracking-tight leading-snug">
+            <h3 aria-live="polite" className="text-2xl md:text-4xl font-black text-white tracking-tight leading-snug">
               {currentGroup.name}
             </h3>
 
             {currentGroup.leader && (
               <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-indigo-950/70 border border-indigo-700/50 px-3 py-1 text-xs text-indigo-200 font-semibold shadow-xs">
-                <span>👑 Group Leader:</span>
+                <span>Leader</span>
                 <span className="text-white">{currentGroup.leader}</span>
               </div>
             )}
 
             {currentGroup.members && currentGroup.members.length > 0 && (
-              <div className="mt-3 w-full bg-slate-950/60 rounded-xl p-3 border border-slate-800/80">
+              <div className="mt-3 max-h-36 w-full overflow-y-auto bg-slate-950/60 rounded-xl p-3 border border-slate-800/80">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5 text-center">
                   Team Members ({currentGroup.members.length})
                 </div>
@@ -99,7 +101,7 @@ export const GroupPicker: React.FC<GroupPickerProps> = ({
                     <span
                       key={idx}
                       className={`px-2 py-0.5 rounded-md border text-[11px] font-medium ${
-                        currentGroup.leader && member.toLowerCase().includes(currentGroup.leader.toLowerCase().split(' ')[0])
+                        currentGroup.leader === member
                           ? 'bg-indigo-900/40 border-indigo-500/40 text-indigo-200 font-semibold'
                           : 'bg-slate-900 border-slate-800 text-slate-300'
                       }`}
@@ -116,52 +118,69 @@ export const GroupPicker: React.FC<GroupPickerProps> = ({
                 Called at {currentGroup.presentedAt}
               </p>
             )}
+            <a href="#timers" className="mt-2 inline-flex min-h-10 items-center gap-1 rounded-xl border border-indigo-500/30 bg-indigo-950/70 px-4 text-sm font-semibold text-indigo-200 lg:hidden">
+              Go to timers <span aria-hidden="true">↓</span>
+            </a>
           </div>
         ) : (
-          <div className="flex flex-col items-center text-center">
-            <Users className="h-10 w-10 text-slate-600 mb-2" />
-            <h3 className="text-xl md:text-2xl font-bold text-slate-300">
-              {totalCount === 0 ? 'Add groups to begin' : 'No Group Selected Yet'}
-            </h3>
-            <p className="mt-1 text-xs text-slate-500 max-w-md">
-              {totalCount === 0 ? (
-                <>Paste a roster in <a href="#setup-section" className="text-indigo-300 underline">Classroom Setup</a>, then apply the changes.</>
-              ) : (
-                <>Click &quot;Draw Next Group&quot; or press <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[11px] text-slate-300 border border-slate-700">N</kbd> to randomly select without repeating.</>
-              )}
-            </p>
+          <div className="flex max-w-full flex-col items-center text-center">
+            <Users className="mb-2 h-9 w-9 text-indigo-300" aria-hidden />
+            {totalCount > 0 ? (
+              <>
+                <h3 className="text-xl font-bold text-slate-100">
+                  {pendingGroups.length === 1 ? '1 group ready' : pendingGroups.length + ' groups ready'}
+                </h3>
+                <p className="mt-1.5 text-sm font-medium text-slate-300">
+                  {students > 0 && <>{students} {students === 1 ? 'student' : 'students'} · </>}{classMinutes} min for the full class
+                </p>
+                <p className="mt-1.5 text-xs text-slate-400">Each group is drawn once per round.</p>
+              </>
+            ) : (
+              <>
+                <h3 className="text-xl font-bold text-slate-100">Who’s presenting?</h3>
+                <p className="mt-2 max-w-64 text-sm leading-relaxed text-slate-300">
+                  Paste a spreadsheet or enter groups one at a time. Check the total time before you save.
+                </p>
+                <a href="#roster-section" className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-500">
+                  Add your groups <span aria-hidden="true">↓</span>
+                </a>
+              </>
+            )}
           </div>
         )}
       </div>
 
-      {/* Action Buttons */}
-      <div className="flex flex-wrap items-center gap-3">
+      {totalCount === 0 ? (
+        <a href="#class-backup" className="flex min-h-10 flex-wrap items-center justify-center gap-1.5 text-sm text-slate-300">
+          Returning to class? <span className="font-semibold text-indigo-300 underline underline-offset-2">Restore a backup</span>
+        </a>
+      ) : (
+        <>
         <button
           onClick={onDrawNext}
           disabled={isDrawingGroup || pendingGroups.length === 0}
-          className="flex-1 min-w-[200px] flex items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 px-6 py-3.5 text-base font-bold text-white shadow-lg shadow-indigo-600/30 transition active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+          className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-3.5 text-base font-bold text-white shadow-lg shadow-indigo-600/30 transition hover:from-indigo-500 hover:to-violet-500 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Dice5 className={`h-5 w-5 ${isDrawingGroup ? 'animate-spin' : ''}`} />
-          <span>{isDrawingGroup ? 'Selecting Group...' : 'Draw Next Group (N)'}</span>
+          <span>{isDrawingGroup ? 'Selecting group…' : pendingGroups.length ? 'Draw Next Group (N)' : 'All groups drawn'}</span>
         </button>
-
-        <button
-          onClick={handleConfirmReset}
-          disabled={totalCount === 0}
-          className="flex items-center gap-1.5 rounded-xl border border-rose-900/50 bg-rose-950/30 px-4 py-3.5 text-xs font-semibold text-rose-300 hover:bg-rose-900/40 hover:text-white transition"
-          title="Reset session so all groups return to pending pool"
-        >
-          <RotateCcw className="h-4 w-4" />
-          <span>Reset All</span>
-        </button>
-      </div>
-
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <a href="#roster-section" className="inline-flex min-h-10 items-center text-sm font-semibold text-indigo-300 hover:underline">
+            + Add to this class
+          </a>
+          <button onClick={handleConfirmReset}
+            className="flex min-h-10 items-center gap-1.5 rounded-xl border border-rose-900/50 bg-rose-950/30 px-3 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-900/40"
+            title="Return all groups to the pending pool and reset the clocks">
+            <RotateCcw className="h-4 w-4" />
+            Reset All
+          </button>
+        </div>
       {/* Progress & Queue Breakdown */}
       <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
         {/* Progress Bar */}
         <div className="flex items-center justify-between text-xs font-medium text-slate-400 mb-1.5">
-          <span>Session Progress</span>
-          <span className="font-bold text-slate-200">{progressPercent}% Completed ({presentedCount}/{totalCount})</span>
+          <span>Groups drawn</span>
+          <span className="font-bold text-slate-200">{presentedCount} of {totalCount} · {progressPercent}%</span>
         </div>
         <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
           <div
@@ -204,25 +223,25 @@ export const GroupPicker: React.FC<GroupPickerProps> = ({
                         )}
                       </span>
                       {group.members && group.members.length > 0 && (
-                        <span className="text-[10px] text-slate-500 shrink-0 font-mono">
-                          {group.members.length}p
+                        <span className="shrink-0 text-[11px] text-slate-400">
+                          {group.members.length} {group.members.length === 1 ? 'student' : 'students'}
                         </span>
                       )}
                     </li>
                   );
                 })
               ) : (
-                <li className="py-2 text-center text-slate-600 italic">{totalCount === 0 ? 'Add groups in Classroom Setup' : 'All groups have presented!'}</li>
+                <li className="py-2 text-center text-slate-400 italic">All groups drawn</li>
               )}
             </ul>
           </div>
 
-          {/* Presented Groups */}
+          {/* Draw history */}
           <div>
             <div className="mb-2 flex items-center justify-between font-semibold text-slate-300">
               <span className="flex items-center gap-1.5">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                Presented Groups
+                Draw history
               </span>
               <span className="text-emerald-400 font-mono">{presentedCount}</span>
             </div>
@@ -243,8 +262,9 @@ export const GroupPicker: React.FC<GroupPickerProps> = ({
                     </span>
                     <button
                       onClick={() => onReturnToPending(group)}
-                      className="text-[10px] text-slate-400 hover:text-amber-300 hover:underline flex items-center gap-0.5 shrink-0"
+                      className="min-h-7 text-xs text-slate-400 hover:text-amber-300 hover:underline flex items-center gap-0.5 shrink-0"
                       title="Return group to pending pool"
+                      aria-label={'Undo draw for ' + group.name}
                     >
                       <Undo2 className="h-3 w-3" />
                       <span>Undo</span>
@@ -252,12 +272,14 @@ export const GroupPicker: React.FC<GroupPickerProps> = ({
                   </li>
                 ))
               ) : (
-                <li className="py-2 text-center text-slate-600 italic">No groups presented yet</li>
+                <li className="py-2 text-center text-slate-400 italic">No groups drawn yet</li>
               )}
             </ul>
           </div>
         </div>
       </div>
+        </>
+      )}
     </section>
   );
 };
